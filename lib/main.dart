@@ -1,12 +1,16 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:excel/excel.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:share_plus/share_plus.dart';
+
+const String kDefaultAdminPin = '852852';
 
 void main() {
   runApp(const AttendanceApp());
@@ -57,10 +61,12 @@ class AttendanceLog {
   final double lngIn;
   final double? latOut;
   final double? lngOut;
+  final String? photoInPath;
+  final String? photoOutPath;
   final double lateHours;
   final double earlyLeaveHours;
   final double overtimeHours;
-  final double nightHours;
+  final double sahratHours;
 
   AttendanceLog({
     required this.memberName,
@@ -73,10 +79,12 @@ class AttendanceLog {
     required this.lngIn,
     this.latOut,
     this.lngOut,
+    this.photoInPath,
+    this.photoOutPath,
     required this.lateHours,
     required this.earlyLeaveHours,
     required this.overtimeHours,
-    required this.nightHours,
+    required this.sahratHours,
   });
 }
 
@@ -89,23 +97,27 @@ class AttendanceHomePage extends StatefulWidget {
 
 class _AttendanceHomePageState extends State<AttendanceHomePage> {
   final LocalAuthentication _auth = LocalAuthentication();
+  final ImagePicker _picker = ImagePicker();
   final List<TeamMember> _team = [];
   final List<AttendanceLog> _logs = [];
 
+  String _adminPin = kDefaultAdminPin;
   String? _selectedMemberId;
   bool _eveningShift = false;
   bool _busy = false;
-  String _status = 'جاهز لتسجيل الحضور والانصراف';
+  String _status = 'جاهز للتسجيل';
+  String _liveLocationText = 'اللوكيشن المباشر: غير ملتقط بعد';
   String _saveFolderPath = '/storage/emulated/0/Download/AttendanceReports';
 
   @override
   void initState() {
     super.initState();
-    _loadSettingsAndData();
+    _loadData();
   }
 
-  Future<void> _loadSettingsAndData() async {
+  Future<void> _loadData() async {
     final prefs = await SharedPreferences.getInstance();
+    final savedPin = prefs.getString('admin_pin');
     final savedPath = prefs.getString('save_folder_path');
 
     final rawTeam = prefs.getStringList('team_members') ?? [];
@@ -117,21 +129,11 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
       }
     }
 
-    if (parsedTeam.isEmpty) {
-      parsedTeam.add(
-        TeamMember(
-          id: 'default_1',
-          name: 'موظف الموقع',
-          code: 'EMP-01',
-        ),
-      );
-    }
-
     final rawList = prefs.getStringList('attendance_logs') ?? [];
     final parsedLogs = <AttendanceLog>[];
     for (final item in rawList) {
       final parts = item.split('|');
-      if (parts.length >= 14) {
+      if (parts.length >= 16) {
         parsedLogs.add(
           AttendanceLog(
             memberName: parts[0],
@@ -144,27 +146,132 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
             lngIn: double.tryParse(parts[7]) ?? 0.0,
             latOut: parts[8].isEmpty ? null : double.tryParse(parts[8]),
             lngOut: parts[9].isEmpty ? null : double.tryParse(parts[9]),
-            lateHours: double.tryParse(parts[10]) ?? 0.0,
-            earlyLeaveHours: double.tryParse(parts[11]) ?? 0.0,
-            overtimeHours: double.tryParse(parts[12]) ?? 0.0,
-            nightHours: double.tryParse(parts[13]) ?? 0.0,
+            photoInPath: parts[10].isEmpty ? null : parts[10],
+            photoOutPath: parts[11].isEmpty ? null : parts[11],
+            lateHours: double.tryParse(parts[12]) ?? 0.0,
+            earlyLeaveHours: double.tryParse(parts[13]) ?? 0.0,
+            overtimeHours: double.tryParse(parts[14]) ?? 0.0,
+            sahratHours: double.tryParse(parts[15]) ?? 0.0,
           ),
         );
       }
     }
 
     setState(() {
+      if (savedPin != null && savedPin.trim().isNotEmpty) {
+        _adminPin = savedPin.trim();
+      }
       if (savedPath != null && savedPath.trim().isNotEmpty) {
         _saveFolderPath = savedPath.trim();
       }
       _team
         ..clear()
         ..addAll(parsedTeam);
-      _selectedMemberId = _team.first.id;
+      if (_team.isNotEmpty) {
+        _selectedMemberId = _team.first.id;
+      }
       _logs
         ..clear()
         ..addAll(parsedLogs);
     });
+  }
+
+  Future<bool> _verifyAdmin() async {
+    final ctrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('صلاحية المسؤول فقط'),
+        content: TextField(
+          controller: ctrl,
+          obscureText: true,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(
+            labelText: 'أدخل الرقم السري',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text.trim() == _adminPin),
+            child: const Text('تأكيد'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) {
+      setState(() => _status = 'الرقم السري غير صحيح أو مخصص للمسؤول فقط');
+      return false;
+    }
+    return true;
+  }
+
+  Future<void> _changeAdminPin() async {
+    if (!await _verifyAdmin()) return;
+    if (!mounted) return;
+
+    final newPinCtrl = TextEditingController();
+    final confirmPinCtrl = TextEditingController();
+
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('تغيير الرقم السري للمسؤول'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: newPinCtrl,
+              obscureText: true,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: 'الرقم السري الجديد',
+                border: OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: confirmPinCtrl,
+              obscureText: true,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: 'تأكيد الرقم السري الجديد',
+                border: OutlineInputBorder(),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('إلغاء'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final p1 = newPinCtrl.text.trim();
+              final p2 = confirmPinCtrl.text.trim();
+              if (p1.length < 4 || p1 != p2) return;
+              Navigator.pop(ctx, true);
+            },
+            child: const Text('حفظ الرقم'),
+          ),
+        ],
+      ),
+    );
+
+    if (saved == true) {
+      final updatedPin = newPinCtrl.text.trim();
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('admin_pin', updatedPin);
+      setState(() {
+        _adminPin = updatedPin;
+        _status = 'تم تغيير الرقم السري للمسؤول بنجاح';
+      });
+    }
   }
 
   Future<void> _saveTeam() async {
@@ -189,10 +296,12 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
               e.lngIn.toString(),
               e.latOut?.toString() ?? '',
               e.lngOut?.toString() ?? '',
+              e.photoInPath ?? '',
+              e.photoOutPath ?? '',
               e.lateHours.toStringAsFixed(2),
               e.earlyLeaveHours.toStringAsFixed(2),
               e.overtimeHours.toStringAsFixed(2),
-              e.nightHours.toStringAsFixed(2),
+              e.sahratHours.toStringAsFixed(2),
             ].join('|'))
         .toList();
     await prefs.setStringList('attendance_logs', encoded);
@@ -207,6 +316,9 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
   }
 
   Future<void> _openTeamManager() async {
+    if (!await _verifyAdmin()) return;
+    if (!mounted) return;
+
     final nameCtrl = TextEditingController();
     final codeCtrl = TextEditingController();
 
@@ -258,7 +370,7 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    'إدارة فريق العمل (إضافة / حذف موظف)',
+                    'إدارة الموظفين (للمسؤول فقط)',
                     style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(height: 12),
@@ -295,7 +407,7 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
                   ConstrainedBox(
                     constraints: const BoxConstraints(maxHeight: 260),
                     child: _team.isEmpty
-                        ? const Center(child: Text('لا يوجد موظفون في القائمة'))
+                        ? const Center(child: Text('لا يوجد موظفون مضافون'))
                         : ListView.builder(
                             shrinkWrap: true,
                             itemCount: _team.length,
@@ -309,7 +421,6 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
                                 trailing: IconButton(
                                   icon: const Icon(Icons.delete_outline, color: Colors.red),
                                   onPressed: () => removeMember(m),
-                                  tooltip: 'حذف الموظف',
                                 ),
                               );
                             },
@@ -325,42 +436,20 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
   }
 
   Future<void> _editStorageLocation() async {
+    if (!await _verifyAdmin()) return;
+    if (!mounted) return;
+
     final controller = TextEditingController(text: _saveFolderPath);
     final result = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('تحديد مكان حفظ ملفات Excel'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'اكتب مسار المجلد على الهاتف:',
-              style: TextStyle(fontSize: 13),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: controller,
-              decoration: const InputDecoration(
-                border: OutlineInputBorder(),
-                labelText: 'مسار الحفظ',
-              ),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              children: [
-                ActionChip(
-                  label: const Text('Download'),
-                  onPressed: () => controller.text = '/storage/emulated/0/Download/AttendanceReports',
-                ),
-                ActionChip(
-                  label: const Text('Documents'),
-                  onPressed: () => controller.text = '/storage/emulated/0/Documents/AttendanceReports',
-                ),
-              ],
-            ),
-          ],
+        title: const Text('مكان حفظ الملفات (للمسؤول فقط)'),
+        content: TextField(
+          controller: controller,
+          decoration: const InputDecoration(
+            border: OutlineInputBorder(),
+            labelText: 'مسار المجلد',
+          ),
         ),
         actions: [
           TextButton(
@@ -369,7 +458,7 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, controller.text.trim()),
-            child: const Text('حفظ المسار'),
+            child: const Text('حفظ'),
           ),
         ],
       ),
@@ -380,7 +469,7 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
       await prefs.setString('save_folder_path', result);
       setState(() {
         _saveFolderPath = result;
-        _status = 'تم تحديث مسار الحفظ: $result';
+        _status = 'تم حفظ مسار التخزين للمسؤول';
       });
     }
   }
@@ -393,7 +482,7 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
         return true;
       }
       return await _auth.authenticate(
-        localizedReason: 'تأكيد البصمة أو قفل الجهاز لتسجيل الحضور والانصراف',
+        localizedReason: 'تأكيد البصمة لإرسال الحضور واللوكيشن المباشر',
         options: const AuthenticationOptions(
           biometricOnly: false,
           stickyAuth: true,
@@ -404,11 +493,40 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
     }
   }
 
-  Future<Position?> _getLocation() async {
-    final serviceEnabled = await Geolocator.isLocationServiceEnabled();
-    if (!serviceEnabled) {
+  Future<String?> _captureEmployeePhoto(String tag) async {
+    try {
+      final XFile? photo = await _picker.pickImage(
+        source: ImageSource.camera,
+        preferredCameraDevice: CameraDevice.front,
+        imageQuality: 70,
+      );
+      if (photo == null) return null;
+
+      final appDir = await getApplicationDocumentsDirectory();
+      final photosDir = Directory('${appDir.path}/attendance_photos');
+      if (!await photosDir.exists()) {
+        await photosDir.create(recursive: true);
+      }
+      final savedFile = File(
+        '${photosDir.path}/${tag}_${DateTime.now().millisecondsSinceEpoch}.jpg',
+      );
+      await File(photo.path).copy(savedFile.path);
+      return savedFile.path;
+    } catch (_) {
       return null;
     }
+  }
+
+  Future<Position?> _getLiveLocation() async {
+    var serviceEnabled = await Geolocator.isLocationServiceEnabled();
+    if (!serviceEnabled) {
+      await Geolocator.openLocationSettings();
+      serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) {
+        return null;
+      }
+    }
+
     var permission = await Geolocator.checkPermission();
     if (permission == LocationPermission.denied) {
       permission = await Geolocator.requestPermission();
@@ -417,11 +535,54 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
         permission == LocationPermission.deniedForever) {
       return null;
     }
-    return Geolocator.getCurrentPosition(
-      locationSettings: const LocationSettings(
-        accuracy: LocationAccuracy.high,
-      ),
-    );
+
+    try {
+      final freshPos = await Geolocator.getCurrentPosition(
+        locationSettings: AndroidSettings(
+          accuracy: LocationAccuracy.bestForNavigation,
+          forceAndroidLocationManager: false,
+          timeLimit: const Duration(seconds: 15),
+        ),
+      );
+      setState(() {
+        _liveLocationText =
+            'اللوكيشن المباشر: ${freshPos.latitude.toStringAsFixed(6)}, ${freshPos.longitude.toStringAsFixed(6)} (±${freshPos.accuracy.toStringAsFixed(1)}m)';
+      });
+      return freshPos;
+    } catch (_) {
+      final completer = Completer<Position?>();
+      final sub = Geolocator.getPositionStream(
+        locationSettings: AndroidSettings(
+          accuracy: LocationAccuracy.bestForNavigation,
+          intervalDuration: const Duration(seconds: 1),
+        ),
+      ).listen(
+        (pos) {
+          if (!completer.isCompleted) {
+            completer.complete(pos);
+          }
+        },
+        onError: (_) {
+          if (!completer.isCompleted) {
+            completer.complete(null);
+          }
+        },
+      );
+
+      final streamedPos = await completer.future.timeout(
+        const Duration(seconds: 15),
+        onTimeout: () => null,
+      );
+      await sub.cancel();
+
+      if (streamedPos != null) {
+        setState(() {
+          _liveLocationText =
+              'اللوكيشن المباشر: ${streamedPos.latitude.toStringAsFixed(6)}, ${streamedPos.longitude.toStringAsFixed(6)} (±${streamedPos.accuracy.toStringAsFixed(1)}m)';
+        });
+      }
+      return streamedPos;
+    }
   }
 
   String _fmtDate(DateTime dt) =>
@@ -454,7 +615,7 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
   }) {
     final inDt = _parseTimeOnDate(dateStr, checkInStr);
     if (inDt == null) {
-      return {'late': 0.0, 'early': 0.0, 'overtime': 0.0, 'night': 0.0};
+      return {'late': 0.0, 'early': 0.0, 'overtime': 0.0, 'sahrat': 0.0};
     }
 
     final shiftStart = DateTime(inDt.year, inDt.month, inDt.day, 9, 0);
@@ -468,7 +629,7 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
 
     double earlyLeaveHours = 0.0;
     double overtimeHours = 0.0;
-    double nightHours = 0.0;
+    double sahratHours = 0.0;
 
     final outDtRaw = _parseTimeOnDate(dateStr, checkOutStr);
     if (outDtRaw != null) {
@@ -482,7 +643,7 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
 
       if (eveningShift) {
         final totalHours = outDt.difference(inDt).inMinutes / 60.0;
-        nightHours = totalHours;
+        sahratHours = totalHours;
         if (totalHours > 8.0) {
           overtimeHours = totalHours - 8.0;
         }
@@ -491,14 +652,14 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
           overtimeHours = outDt.difference(shiftEnd).inMinutes / 60.0;
         }
         DateTime cursor = inDt;
-        int nightMins = 0;
+        int sahratMins = 0;
         while (cursor.isBefore(outDt)) {
           if (cursor.hour >= 21 || cursor.hour < 6) {
-            nightMins++;
+            sahratMins++;
           }
           cursor = cursor.add(const Duration(minutes: 1));
         }
-        nightHours = nightMins / 60.0;
+        sahratHours = sahratMins / 60.0;
       }
     }
 
@@ -506,7 +667,7 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
       'late': _round2(lateHours),
       'early': _round2(earlyLeaveHours),
       'overtime': _round2(overtimeHours),
-      'night': _round2(nightHours),
+      'sahrat': _round2(sahratHours),
     };
   }
 
@@ -514,7 +675,7 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
     if (_busy) return;
     final member = _getSelectedMember();
     if (member == null) {
-      setState(() => _status = 'أضف موظفًا أولًا من إدارة الفريق');
+      setState(() => _status = 'يجب إضافة الموظف أولًا من المسؤول');
       return;
     }
 
@@ -527,17 +688,27 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
     if (!ok) {
       setState(() {
         _busy = false;
-        _status = 'فشل التحقق من الهوية';
+        _status = 'فشل التحقق من البصمة';
       });
       return;
     }
 
-    setState(() => _status = 'جاري التقاط موقع GPS...');
-    final pos = await _getLocation();
+    setState(() => _status = 'جاري التقاط صورة الموظف...');
+    final photoPath = await _captureEmployeePhoto('${member.code}_in');
+    if (photoPath == null) {
+      setState(() {
+        _busy = false;
+        _status = 'يجب التقاط صورة الموظف لإتمام التسجيل';
+      });
+      return;
+    }
+
+    setState(() => _status = 'جاري التقاط اللوكيشن المباشر (Live GPS)...');
+    final pos = await _getLiveLocation();
     if (pos == null) {
       setState(() {
         _busy = false;
-        _status = 'تعذر الحصول على الموقع — فعّل GPS واسمح بالتطبيق';
+        _status = 'تعذر التقاط اللوكيشن المباشر — تأكد من تفعيل GPS';
       });
       return;
     }
@@ -559,16 +730,17 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
       eveningShift: _eveningShift,
       latIn: pos.latitude,
       lngIn: pos.longitude,
+      photoInPath: photoPath,
       lateHours: calc['late']!,
       earlyLeaveHours: calc['early']!,
       overtimeHours: calc['overtime']!,
-      nightHours: calc['night']!,
+      sahratHours: calc['sahrat']!,
     );
 
     setState(() {
       _logs.insert(0, log);
       _busy = false;
-      _status = 'تم تسجيل حضور ${member.name} الساعة $timeStr';
+      _status = 'تم تسجيل حضور ${member.name} بالصورة واللوكيشن المباشر ($timeStr)';
     });
     await _saveLogs();
   }
@@ -592,17 +764,27 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
     if (!ok) {
       setState(() {
         _busy = false;
-        _status = 'فشل التحقق من الهوية';
+        _status = 'فشل التحقق من البصمة';
       });
       return;
     }
 
-    setState(() => _status = 'جاري التقاط موقع GPS...');
-    final pos = await _getLocation();
+    setState(() => _status = 'جاري التقاط صورة الموظف...');
+    final photoPath = await _captureEmployeePhoto('${member.code}_out');
+    if (photoPath == null) {
+      setState(() {
+        _busy = false;
+        _status = 'يجب التقاط صورة الموظف لإتمام الانصراف';
+      });
+      return;
+    }
+
+    setState(() => _status = 'جاري التقاط اللوكيشن المباشر (Live GPS)...');
+    final pos = await _getLiveLocation();
     if (pos == null) {
       setState(() {
         _busy = false;
-        _status = 'تعذر الحصول على الموقع — فعّل GPS واسمح بالتطبيق';
+        _status = 'تعذر التقاط اللوكيشن المباشر — تأكد من تفعيل GPS';
       });
       return;
     }
@@ -628,68 +810,192 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
       lngIn: current.lngIn,
       latOut: pos.latitude,
       lngOut: pos.longitude,
+      photoInPath: current.photoInPath,
+      photoOutPath: photoPath,
       lateHours: calc['late']!,
       earlyLeaveHours: calc['early']!,
       overtimeHours: calc['overtime']!,
-      nightHours: calc['night']!,
+      sahratHours: calc['sahrat']!,
     );
 
     setState(() {
       _logs[targetIndex] = updated;
       _busy = false;
-      _status = 'تم تسجيل انصراف ${current.memberName} الساعة $outTimeStr';
+      _status = 'تم تسجيل انصراف ${current.memberName} بالصورة واللوكيشن المباشر ($outTimeStr)';
     });
     await _saveLogs();
   }
 
   Future<void> _exportExcel() async {
+    if (!await _verifyAdmin()) return;
     if (_logs.isEmpty) return;
+
     final excel = Excel.createExcel();
-    final sheet = excel['Attendance'];
-    excel.delete('Sheet1');
+    const sheetName = 'سجل الحضور';
+    final sheet = excel[sheetName];
+    if (excel.tables.containsKey('Sheet1')) {
+      excel.delete('Sheet1');
+    }
 
-    sheet.appendRow([
-      TextCellValue('Employee Name'),
-      TextCellValue('Employee Code'),
-      TextCellValue('Date'),
-      TextCellValue('Shift'),
-      TextCellValue('Check In'),
-      TextCellValue('Check Out'),
-      TextCellValue('Late (h)'),
-      TextCellValue('Early Leave (h)'),
-      TextCellValue('Overtime (h)'),
-      TextCellValue('Night / Sahrat (h)'),
-      TextCellValue('In Lat'),
-      TextCellValue('In Lng'),
-      TextCellValue('In Maps Link'),
-      TextCellValue('Out Lat'),
-      TextCellValue('Out Lng'),
-      TextCellValue('Out Maps Link'),
-    ]);
+    final headerStyle = CellStyle(
+      bold: true,
+      fontColorHex: ExcelColor.white,
+      backgroundColorHex: ExcelColor.fromHexString('#1E3A8A'),
+      horizontalAlign: HorizontalAlign.Center,
+      verticalAlign: VerticalAlign.Center,
+    );
 
-    for (final r in _logs) {
+    final totalStyle = CellStyle(
+      bold: true,
+      fontColorHex: ExcelColor.fromHexString('#0F172A'),
+      backgroundColorHex: ExcelColor.fromHexString('#DBEAFE'),
+      horizontalAlign: HorizontalAlign.Center,
+      verticalAlign: VerticalAlign.Center,
+    );
+
+    final cellStyle = CellStyle(
+      horizontalAlign: HorizontalAlign.Center,
+      verticalAlign: VerticalAlign.Center,
+    );
+
+    final headers = <String>[
+      'م',
+      'اسم الموظف',
+      'الكود',
+      'التاريخ',
+      'الوردية',
+      'الحالة',
+      'وقت الدخول',
+      'وقت الخروج',
+      'تأخير (ساعة)',
+      'انصراف مبكر (ساعة)',
+      'إضافي (ساعة)',
+      'سهرات (ساعة)',
+      'خط عرض الدخول',
+      'خط طول الدخول',
+      'رابط خرائط الدخول',
+      'مسار صورة الدخول',
+      'خط عرض الخروج',
+      'خط طول الخروج',
+      'رابط خرائط الخروج',
+      'مسار صورة الخروج',
+    ];
+
+    sheet.appendRow(headers.map((h) => TextCellValue(h)).toList());
+    for (int c = 0; c < headers.length; c++) {
+      final cell = sheet.cell(
+        CellIndex.indexByColumnRow(columnIndex: c, rowIndex: 0),
+      );
+      cell.cellStyle = headerStyle;
+    }
+    sheet.setRowHeight(0, 28);
+
+    double totalLate = 0.0;
+    double totalEarly = 0.0;
+    double totalOvertime = 0.0;
+    double totalSahrat = 0.0;
+
+    for (int i = 0; i < _logs.length; i++) {
+      final r = _logs[i];
+      totalLate += r.lateHours;
+      totalEarly += r.earlyLeaveHours;
+      totalOvertime += r.overtimeHours;
+      totalSahrat += r.sahratHours;
+
       final inLink = 'https://maps.google.com/?q=${r.latIn},${r.lngIn}';
       final outLink = (r.latOut != null && r.lngOut != null)
           ? 'https://maps.google.com/?q=${r.latOut},${r.lngOut}'
           : '';
-      sheet.appendRow([
+      final statusLabel = r.checkOut != null ? 'مكتمل' : 'لم ينصرف';
+
+      final rowValues = <CellValue>[
+        IntCellValue(i + 1),
         TextCellValue(r.memberName),
         TextCellValue(r.memberCode),
         TextCellValue(r.date),
-        TextCellValue(r.eveningShift ? 'Evening / Sahrat' : 'Day (09:00-17:00)'),
+        TextCellValue(r.eveningShift ? 'وردية مسائية' : 'وردية صباحية (09:00-17:00)'),
+        TextCellValue(statusLabel),
         TextCellValue(r.checkIn),
-        TextCellValue(r.checkOut ?? ''),
-        DoubleCellValue(r.lateHours),
-        DoubleCellValue(r.earlyLeaveHours),
-        DoubleCellValue(r.overtimeHours),
-        DoubleCellValue(r.nightHours),
+        TextCellValue(r.checkOut ?? '-'),
+        DoubleCellValue(_round2(r.lateHours)),
+        DoubleCellValue(_round2(r.earlyLeaveHours)),
+        DoubleCellValue(_round2(r.overtimeHours)),
+        DoubleCellValue(_round2(r.sahratHours)),
         DoubleCellValue(r.latIn),
         DoubleCellValue(r.lngIn),
         TextCellValue(inLink),
-        r.latOut != null ? DoubleCellValue(r.latOut!) : TextCellValue(''),
-        r.lngOut != null ? DoubleCellValue(r.lngOut!) : TextCellValue(''),
+        TextCellValue(r.photoInPath ?? ''),
+        r.latOut != null ? DoubleCellValue(r.latOut!) : TextCellValue('-'),
+        r.lngOut != null ? DoubleCellValue(r.lngOut!) : TextCellValue('-'),
         TextCellValue(outLink),
-      ]);
+        TextCellValue(r.photoOutPath ?? ''),
+      ];
+
+      final rowIndex = i + 1;
+      sheet.appendRow(rowValues);
+      sheet.setRowHeight(rowIndex, 22);
+      for (int c = 0; c < rowValues.length; c++) {
+        sheet
+            .cell(CellIndex.indexByColumnRow(columnIndex: c, rowIndex: rowIndex))
+            .cellStyle = cellStyle;
+      }
+    }
+
+    final summaryRowIndex = _logs.length + 1;
+    final summaryRow = <CellValue>[
+      TextCellValue('إجمالي'),
+      TextCellValue('${_logs.length} سجل'),
+      TextCellValue(''),
+      TextCellValue(_fmtDate(DateTime.now())),
+      TextCellValue(''),
+      TextCellValue(''),
+      TextCellValue(''),
+      TextCellValue(''),
+      DoubleCellValue(_round2(totalLate)),
+      DoubleCellValue(_round2(totalEarly)),
+      DoubleCellValue(_round2(totalOvertime)),
+      DoubleCellValue(_round2(totalSahrat)),
+      TextCellValue(''),
+      TextCellValue(''),
+      TextCellValue(''),
+      TextCellValue(''),
+      TextCellValue(''),
+      TextCellValue(''),
+      TextCellValue(''),
+      TextCellValue(''),
+    ];
+    sheet.appendRow(summaryRow);
+    sheet.setRowHeight(summaryRowIndex, 26);
+    for (int c = 0; c < summaryRow.length; c++) {
+      sheet
+          .cell(CellIndex.indexByColumnRow(columnIndex: c, rowIndex: summaryRowIndex))
+          .cellStyle = totalStyle;
+    }
+
+    const colWidths = <double>[
+      8,  // م
+      24, // اسم الموظف
+      14, // الكود
+      15, // التاريخ
+      26, // الوردية
+      14, // الحالة
+      14, // وقت الدخول
+      14, // وقت الخروج
+      16, // تأخير
+      18, // انصراف مبكر
+      16, // إضافي
+      18, // سهرات
+      18, // خط عرض الدخول
+      18, // خط طول الدخول
+      42, // رابط خرائط الدخول
+      38, // مسار صورة الدخول
+      18, // خط عرض الخروج
+      18, // خط طول الخروج
+      42, // رابط خرائط الخروج
+      38, // مسار صورة الخروج
+    ];
+    for (int c = 0; c < colWidths.length; c++) {
+      sheet.setColumnWidth(c, colWidths[c]);
     }
 
     final bytes = excel.encode();
@@ -713,11 +1019,11 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
       savedPath = fallbackFile.path;
     }
 
-    setState(() => _status = 'تم حفظ الملف في: $savedPath');
+    setState(() => _status = 'تم حفظ شيت الإكسيل للمسؤول: $savedPath');
 
     await Share.shareXFiles(
       [XFile(savedPath)],
-      text: 'تقرير الحضور والانصراف (.xlsx)',
+      text: 'تقرير الحضور والموقع (.xlsx)',
     );
   }
 
@@ -733,17 +1039,22 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
           IconButton(
             onPressed: _openTeamManager,
             icon: const Icon(Icons.group_add),
-            tooltip: 'إدارة فريق العمل',
+            tooltip: 'إدارة الموظفين (للمسؤول)',
           ),
           IconButton(
             onPressed: _editStorageLocation,
             icon: const Icon(Icons.folder_open),
-            tooltip: 'تحديد مكان التخزين',
+            tooltip: 'مكان الحفظ (للمسؤول)',
+          ),
+          IconButton(
+            onPressed: _changeAdminPin,
+            icon: const Icon(Icons.lock_reset),
+            tooltip: 'تغيير الرقم السري (للمسؤول)',
           ),
           IconButton(
             onPressed: _logs.isEmpty ? null : _exportExcel,
             icon: const Icon(Icons.file_download),
-            tooltip: 'تصدير Excel',
+            tooltip: 'تصدير Excel (للمسؤول)',
           ),
         ],
       ),
@@ -762,45 +1073,31 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
                 padding: const EdgeInsets.all(12),
                 child: Column(
                   children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: DropdownButtonFormField<String>(
-                            value: _team.any((m) => m.id == _selectedMemberId)
-                                ? _selectedMemberId
-                                : (_team.isNotEmpty ? _team.first.id : null),
-                            decoration: const InputDecoration(
-                              labelText: 'اختر الموظف',
-                              border: OutlineInputBorder(),
-                              contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    DropdownButtonFormField<String>(
+                      value: _team.any((m) => m.id == _selectedMemberId)
+                          ? _selectedMemberId
+                          : null,
+                      hint: const Text('اختر اسمك'),
+                      decoration: const InputDecoration(
+                        labelText: 'الموظف',
+                        border: OutlineInputBorder(),
+                        contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      ),
+                      items: _team
+                          .map(
+                            (m) => DropdownMenuItem<String>(
+                              value: m.id,
+                              child: Text(m.displayLabel),
                             ),
-                            items: _team
-                                .map(
-                                  (m) => DropdownMenuItem<String>(
-                                    value: m.id,
-                                    child: Text(m.displayLabel),
-                                  ),
-                                )
-                                .toList(),
-                            onChanged: (v) => setState(() => _selectedMemberId = v),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        IconButton.filledTonal(
-                          onPressed: _openTeamManager,
-                          icon: const Icon(Icons.person_add),
-                          tooltip: 'إضافة / حذف موظف',
-                        ),
-                      ],
+                          )
+                          .toList(),
+                      onChanged: (v) => setState(() => _selectedMemberId = v),
                     ),
                     const SizedBox(height: 6),
                     SwitchListTile(
                       contentPadding: EdgeInsets.zero,
-                      title: const Text(
-                        'وردية مسائية / سهرات',
-                        style: TextStyle(fontWeight: FontWeight.bold),
-                      ),
-                      subtitle: const Text('الأساسي: 09:00 - 17:00 (سماح حتى 09:15)'),
+                      title: Text(_eveningShift ? 'وردية مسائية' : 'وردية صباحية'),
+                      subtitle: const Text('09:00 - 17:00 (سماح حتى 09:15)'),
                       value: _eveningShift,
                       onChanged: (v) => setState(() => _eveningShift = v),
                     ),
@@ -811,7 +1108,7 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
                           child: FilledButton.icon(
                             onPressed: _busy ? null : _recordCheckIn,
                             icon: const Icon(Icons.fingerprint),
-                            label: const Text('تسجيل حضور'),
+                            label: const Text('بصمة حضور'),
                             style: FilledButton.styleFrom(
                               padding: const EdgeInsets.symmetric(vertical: 14),
                             ),
@@ -822,7 +1119,7 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
                           child: OutlinedButton.icon(
                             onPressed: _busy ? null : _recordCheckOut,
                             icon: const Icon(Icons.logout),
-                            label: const Text('تسجيل انصراف'),
+                            label: const Text('بصمة انصراف'),
                             style: OutlinedButton.styleFrom(
                               padding: const EdgeInsets.symmetric(vertical: 14),
                             ),
@@ -838,22 +1135,20 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
                         color: scheme.primaryContainer.withValues(alpha: 0.45),
                         borderRadius: BorderRadius.circular(10),
                       ),
-                      child: Text(
-                        _status,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontWeight: FontWeight.w600,
-                          color: scheme.onSurface,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    InkWell(
-                      onTap: _editStorageLocation,
-                      child: Text(
-                        'مكان الحفظ: $_saveFolderPath (اضغط للتغيير)',
-                        style: TextStyle(fontSize: 11, color: scheme.primary),
-                        textAlign: TextAlign.center,
+                      child: Column(
+                        children: [
+                          Text(
+                            _status,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            _liveLocationText,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(fontSize: 11, color: scheme.primary),
+                          ),
+                        ],
                       ),
                     ),
                   ],
@@ -863,11 +1158,12 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
             const SizedBox(height: 10),
             Expanded(
               child: _logs.isEmpty
-                  ? const Center(child: Text('لا توجد سجلات حضور حتى الآن'))
+                  ? const Center(child: Text('لا توجد سجلات'))
                   : ListView.builder(
                       itemCount: _logs.length,
                       itemBuilder: (context, idx) {
                         final item = _logs[idx];
+                        final activePhoto = item.photoOutPath ?? item.photoInPath;
                         return Card(
                           color: Colors.white,
                           elevation: 0,
@@ -877,17 +1173,24 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
                             side: BorderSide(color: scheme.outlineVariant),
                           ),
                           child: ListTile(
+                            leading: activePhoto != null && File(activePhoto).existsSync()
+                                ? ClipRRect(
+                                    borderRadius: BorderRadius.circular(8),
+                                    child: Image.file(
+                                      File(activePhoto),
+                                      width: 46,
+                                      height: 46,
+                                      fit: BoxFit.cover,
+                                    ),
+                                  )
+                                : const Icon(Icons.account_circle, size: 42),
                             title: Text(
                               '${item.memberName} (${item.memberCode}) — ${item.date}',
                               style: const TextStyle(fontWeight: FontWeight.bold),
                             ),
                             subtitle: Text(
                               'دخول: ${item.checkIn} | خروج: ${item.checkOut ?? '-'}\n'
-                              'تأخير: ${item.lateHours.toStringAsFixed(2)}h | '
-                              'مبكر: ${item.earlyLeaveHours.toStringAsFixed(2)}h | '
-                              'إضافي: ${item.overtimeHours.toStringAsFixed(2)}h | '
-                              'ليلي: ${item.nightHours.toStringAsFixed(2)}h\n'
-                              'GPS: ${item.latIn.toStringAsFixed(5)}, ${item.lngIn.toStringAsFixed(5)}',
+                              'Live GPS: ${item.latIn.toStringAsFixed(6)}, ${item.lngIn.toStringAsFixed(6)}',
                             ),
                           ),
                         );
