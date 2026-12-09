@@ -57,7 +57,13 @@ jobs:
         run: flutter pub get
 
       - name: Build release APK
-        run: flutter build apk --release
+        run: |
+          set -o pipefail
+          flutter build apk --release 2>&1 | tee build.log || {
+            echo "=== ACTUAL ERROR LINES ==="
+            grep -iE "error:|exception:|FAILURE:|What went wrong|undefined|not found|required" build.log | tail -n 35 || true
+            exit 1
+          }
 
       - name: Upload APK artifact
         if: success()
