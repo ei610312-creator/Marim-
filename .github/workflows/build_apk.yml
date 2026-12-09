@@ -28,6 +28,31 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Ensure Android project files exist
+        run: |
+          if [ ! -f "android/app/build.gradle" ] && [ ! -f "android/app/build.gradle.kts" ]; then
+            cp pubspec.yaml /tmp/pubspec.yaml.bak
+            cp lib/main.dart /tmp/main.dart.bak || true
+            flutter create --platforms=android --project-name attendance_app .
+            cp /tmp/pubspec.yaml.bak pubspec.yaml
+            if [ -f /tmp/main.dart.bak ]; then
+              cp /tmp/main.dart.bak lib/main.dart
+            fi
+          fi
+
+      - name: Configure MainActivity for biometric auth
+        run: |
+          MAIN_KT=$(find android/app/src/main -name "MainActivity.kt" | head -n 1)
+          if [ -n "$MAIN_KT" ]; then
+            cat <<'EOF' > "$MAIN_KT"
+          package com.example.attendance_app
+
+          import io.flutter.embedding.android.FlutterFragmentActivity
+
+          class MainActivity: FlutterFragmentActivity()
+          EOF
+          fi
+
       - name: Install dependencies
         run: flutter pub get
 
