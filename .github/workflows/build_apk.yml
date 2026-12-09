@@ -40,7 +40,7 @@ jobs:
             fi
           fi
 
-      - name: Configure MainActivity for biometric auth
+      - name: Configure Android & MainActivity
         run: |
           MAIN_KT=$(find android/app/src/main -name "MainActivity.kt" | head -n 1)
           if [ -n "$MAIN_KT" ]; then
@@ -53,26 +53,35 @@ jobs:
           EOF
           fi
 
+          python3 - <<'EOF'
+          import re
+          from pathlib import Path
+
+          for name in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
+              p = Path(name)
+              if p.exists():
+                  txt = p.read_text(encoding="utf-8")
+                  txt = re.sub(r"minSdk\s*=?\s*\d+", "minSdk = 21", txt)
+                  txt = re.sub(r"minSdkVersion\s+\d+", "minSdkVersion 21", txt)
+                  p.write_text(txt, encoding="utf-8")
+          EOF
+
       - name: Fix Dart compile issues in lib/main.dart
         run: |
           python3 - <<'EOF'
           from pathlib import Path
           p = Path("lib/main.dart")
           if p.exists():
-              lines = p.read_text(encoding="utf-8").splitlines()
-              # Fix line 932 (0-indexed 931) if it has non-const inside const
-              if len(lines) >= 932:
-                  idx = 931
-                  if "const " in lines[idx]:
-                      lines[idx] = lines[idx].replace("const ", "", 1)
-              text = "\n".join(lines)
-              # Hide Border from excel package to avoid collision with Flutter Border
-              if "import 'package:excel/excel.dart';" in text:
+              text = p.read_text(encoding="utf-8")
+              if "import 'package:excel/excel.dart';" in text and "hide Border" not in text:
                   text = text.replace(
                       "import 'package:excel/excel.dart';",
                       "import 'package:excel/excel.dart' hide Border;",
                   )
-              p.write_text(text + "\n", encoding="utf-8")
+              lines = text.splitlines()
+              if len(lines) >= 932 and "const " in lines[931]:
+                  lines[931] = lines[931].replace("const ", "", 1)
+              p.write_text("\n".join(lines) + "\n", encoding="utf-8")
           EOF
 
       - name: Install dependencies
@@ -82,8 +91,10 @@ jobs:
         run: |
           set -o pipefail
           flutter build apk --release 2>&1 | tee build.log || {
-            echo "=== ACTUAL ERROR LINES ==="
-            grep -iE "lib/.*\.dart:[0-9]+:[0-9]+: Error:|error:|exception:|FAILURE:|What went wrong" build.log | tail -n 30 || true
+            echo "=== FIRST REAL ERRORS ==="
+            grep -n -C 1 -E "lib/.*\.dart:[0-9]+:[0-9]+: Error:|e: file://|Execution failed for task|A problem occurred configuring|Could not determine|SDK location not found|Namespace not specified" build.log | head -n 45 || true
+            echo "=== LAST 25 LINES BEFORE JAVA STACK ==="
+            grep -vE "^\s*(at |Caused by:|org\.gradle\.|java\.|com\.android\.|kotlin\.)" build.log | tail -n 25 || true
             exit 1
           }
 
