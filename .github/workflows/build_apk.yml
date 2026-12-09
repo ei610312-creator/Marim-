@@ -57,16 +57,7 @@ jobs:
         run: flutter pub get
 
       - name: Build release APK
-        run: |
-          flutter build apk --release > build.log 2>&1
-          EXIT_CODE=$?
-          if [ $EXIT_CODE -ne 0 ]; then
-            echo "=== ERRORS SUMMARY ==="
-            grep -i "error:" build.log | head -n 25
-            echo "=== TAIL OF LOG ==="
-            tail -n 30 build.log
-            exit $EXIT_CODE
-          fi
+        run: flutter build apk --release
 
       - name: Upload APK artifact
         if: success()
