@@ -2,7 +2,9 @@ name: Build Android APK
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
   workflow_dispatch:
 
 jobs:
@@ -13,66 +15,28 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
-          channel: stable
-
-      - name: Create Android project files if missing
-        run: |
-          if [ ! -d android ]; then
-            flutter create --platforms=android .
-          fi
-
-      - name: Configure Android permissions, biometrics, and minSdk
-        run: |
-          python3 - << 'PY'
-          import glob, os
-
-          manifest = "android/app/src/main/AndroidManifest.xml"
-          if os.path.exists(manifest):
-              with open(manifest, "r", encoding="utf-8") as f:
-                  content = f.read()
-              perms = [
-                  '<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>',
-                  '<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>',
-              ]
-              for p in perms:
-                  if p not in content and "<manifest" in content:
-                      idx = content.find(">", content.find("<manifest"))
-                      if idx != -1:
-                          content = content[:idx+1] + "\n    " + p + content[idx+1:]
-              with open(manifest, "w", encoding="utf-8") as f:
-                  f.write(content)
-
-          for kt_file in glob.glob("android/app/src/main/kotlin/**/MainActivity.kt", recursive=True):
-              pkg = "com.example.attendance_app"
-              with open(kt_file, "r", encoding="utf-8") as f:
-                  for line in f:
-                      if line.strip().startswith("package "):
-                          pkg = line.strip().replace("package ", "")
-                          break
-              with open(kt_file, "w", encoding="utf-8") as f:
-                  f.write(f"package {pkg}\n\nimport io.flutter.embedding.android.FlutterFragmentActivity\n\nclass MainActivity : FlutterFragmentActivity()\n")
-
-          for g_file in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
-              if os.path.exists(g_file):
-                  with open(g_file, "r", encoding="utf-8") as f:
-                      txt = f.read()
-                  txt = txt.replace("minSdk = flutter.minSdkVersion", "minSdk = 21")
-                  txt = txt.replace("minSdkVersion flutter.minSdkVersion", "minSdkVersion 21")
-                  with open(g_file, "w", encoding="utf-8") as f:
-                      f.write(txt)
-          PY
+          flutter-version: '3.50.2'
+          channel: 'stable'
+          cache: true
 
       - name: Install dependencies
         run: flutter pub get
 
       - name: Build release APK
-        run: flutter build apk --release
+        run: flutter build apk --release --stacktrace
 
       - name: Upload APK artifact
+        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: attendance-android-apk
+          name: app-release-apk
           path: build/app/outputs/flutter-apk/app-release.apk
