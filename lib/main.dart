@@ -13,6 +13,7 @@ import 'package:share_plus/share_plus.dart';
 const String kDefaultAdminPin = '852852';
 
 void main() {
+  WidgetsFlutterBinding.ensureInitialized();
   runApp(const AttendanceApp());
 }
 
@@ -56,7 +57,6 @@ class AttendanceLog {
   final String date;
   final String checkIn;
   final String? checkOut;
-  final bool eveningShift;
   final double latIn;
   final double lngIn;
   final double? latOut;
@@ -74,7 +74,6 @@ class AttendanceLog {
     required this.date,
     required this.checkIn,
     this.checkOut,
-    required this.eveningShift,
     required this.latIn,
     required this.lngIn,
     this.latOut,
@@ -103,7 +102,6 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
 
   String _adminPin = kDefaultAdminPin;
   String? _selectedMemberId;
-  bool _eveningShift = false;
   bool _busy = false;
   String _status = 'جاهز للتسجيل';
   String _liveLocationText = 'اللوكيشن المباشر: غير ملتقط بعد';
@@ -116,64 +114,71 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
   }
 
   Future<void> _loadData() async {
-    final prefs = await SharedPreferences.getInstance();
-    final savedPin = prefs.getString('admin_pin');
-    final savedPath = prefs.getString('save_folder_path');
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedPin = prefs.getString('admin_pin');
+      final savedPath = prefs.getString('save_folder_path');
 
-    final rawTeam = prefs.getStringList('team_members') ?? [];
-    final parsedTeam = <TeamMember>[];
-    for (final item in rawTeam) {
-      final p = item.split('|');
-      if (p.length >= 3) {
-        parsedTeam.add(TeamMember(id: p[0], name: p[1], code: p[2]));
+      final rawTeam = prefs.getStringList('team_members') ?? [];
+      final parsedTeam = <TeamMember>[];
+      for (final item in rawTeam) {
+        final p = item.split('|');
+        if (p.length >= 3) {
+          parsedTeam.add(TeamMember(id: p[0], name: p[1], code: p[2]));
+        }
       }
+
+      final rawList = prefs.getStringList('attendance_logs') ?? [];
+      final parsedLogs = <AttendanceLog>[];
+      for (final item in rawList) {
+        final parts = item.split('|');
+        if (parts.length >= 15) {
+          parsedLogs.add(
+            AttendanceLog(
+              memberName: parts[0],
+              memberCode: parts[1],
+              date: parts[2],
+              checkIn: parts[3],
+              checkOut: parts[4].isEmpty ? null : parts[4],
+              latIn: double.tryParse(parts[5]) ?? 0.0,
+              lngIn: double.tryParse(parts[6]) ?? 0.0,
+              latOut: parts[7].isEmpty ? null : double.tryParse(parts[7]),
+              lngOut: parts[8].isEmpty ? null : double.tryParse(parts[8]),
+              photoInPath: parts[9].isEmpty ? null : parts[9],
+              photoOutPath: parts[10].isEmpty ? null : parts[10],
+              lateHours: double.tryParse(parts[11]) ?? 0.0,
+              earlyLeaveHours: double.tryParse(parts[12]) ?? 0.0,
+              overtimeHours: double.tryParse(parts[13]) ?? 0.0,
+              sahratHours: double.tryParse(parts[14]) ?? 0.0,
+            ),
+          );
+        }
+      }
+
+      if (!mounted) return;
+      setState(() {
+        if (savedPin != null && savedPin.trim().isNotEmpty) {
+          _adminPin = savedPin.trim();
+        }
+        if (savedPath != null && savedPath.trim().isNotEmpty) {
+          _saveFolderPath = savedPath.trim();
+        }
+        _team
+          ..clear()
+          ..addAll(parsedTeam);
+        if (_team.isNotEmpty &&
+            (_selectedMemberId == null ||
+                !_team.any((m) => m.id == _selectedMemberId))) {
+          _selectedMemberId = _team.first.id;
+        }
+        _logs
+          ..clear()
+          ..addAll(parsedLogs);
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _status = 'جاهز للتسجيل');
     }
-
-    final rawList = prefs.getStringList('attendance_logs') ?? [];
-    final parsedLogs = <AttendanceLog>[];
-    for (final item in rawList) {
-      final parts = item.split('|');
-      if (parts.length >= 16) {
-        parsedLogs.add(
-          AttendanceLog(
-            memberName: parts[0],
-            memberCode: parts[1],
-            date: parts[2],
-            checkIn: parts[3],
-            checkOut: parts[4].isEmpty ? null : parts[4],
-            eveningShift: parts[5] == '1',
-            latIn: double.tryParse(parts[6]) ?? 0.0,
-            lngIn: double.tryParse(parts[7]) ?? 0.0,
-            latOut: parts[8].isEmpty ? null : double.tryParse(parts[8]),
-            lngOut: parts[9].isEmpty ? null : double.tryParse(parts[9]),
-            photoInPath: parts[10].isEmpty ? null : parts[10],
-            photoOutPath: parts[11].isEmpty ? null : parts[11],
-            lateHours: double.tryParse(parts[12]) ?? 0.0,
-            earlyLeaveHours: double.tryParse(parts[13]) ?? 0.0,
-            overtimeHours: double.tryParse(parts[14]) ?? 0.0,
-            sahratHours: double.tryParse(parts[15]) ?? 0.0,
-          ),
-        );
-      }
-    }
-
-    setState(() {
-      if (savedPin != null && savedPin.trim().isNotEmpty) {
-        _adminPin = savedPin.trim();
-      }
-      if (savedPath != null && savedPath.trim().isNotEmpty) {
-        _saveFolderPath = savedPath.trim();
-      }
-      _team
-        ..clear()
-        ..addAll(parsedTeam);
-      if (_team.isNotEmpty) {
-        _selectedMemberId = _team.first.id;
-      }
-      _logs
-        ..clear()
-        ..addAll(parsedLogs);
-    });
   }
 
   Future<bool> _verifyAdmin() async {
@@ -203,6 +208,8 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
         ],
       ),
     );
+    ctrl.dispose();
+    if (!mounted) return false;
     if (ok != true) {
       setState(() => _status = 'الرقم السري غير صحيح أو مخصص للمسؤول فقط');
       return false;
@@ -263,10 +270,14 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
       ),
     );
 
-    if (saved == true) {
-      final updatedPin = newPinCtrl.text.trim();
+    final updatedPin = newPinCtrl.text.trim();
+    newPinCtrl.dispose();
+    confirmPinCtrl.dispose();
+
+    if (saved == true && mounted) {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('admin_pin', updatedPin);
+      if (!mounted) return;
       setState(() {
         _adminPin = updatedPin;
         _status = 'تم تغيير الرقم السري للمسؤول بنجاح';
@@ -291,7 +302,6 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
               e.date,
               e.checkIn,
               e.checkOut ?? '',
-              e.eveningShift ? '1' : '0',
               e.latIn.toString(),
               e.lngIn.toString(),
               e.latOut?.toString() ?? '',
@@ -433,6 +443,9 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
         );
       },
     );
+
+    nameCtrl.dispose();
+    codeCtrl.dispose();
   }
 
   Future<void> _editStorageLocation() async {
@@ -463,10 +476,12 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
         ],
       ),
     );
+    controller.dispose();
 
-    if (result != null && result.isNotEmpty) {
+    if (result != null && result.isNotEmpty && mounted) {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('save_folder_path', result);
+      if (!mounted) return;
       setState(() {
         _saveFolderPath = result;
         _status = 'تم حفظ مسار التخزين للمسؤول';
@@ -538,23 +553,24 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
 
     try {
       final freshPos = await Geolocator.getCurrentPosition(
-        locationSettings: AndroidSettings(
+        locationSettings: const LocationSettings(
           accuracy: LocationAccuracy.bestForNavigation,
-          forceAndroidLocationManager: false,
-          timeLimit: const Duration(seconds: 15),
+          timeLimit: Duration(seconds: 15),
         ),
       );
-      setState(() {
-        _liveLocationText =
-            'اللوكيشن المباشر: ${freshPos.latitude.toStringAsFixed(6)}, ${freshPos.longitude.toStringAsFixed(6)} (±${freshPos.accuracy.toStringAsFixed(1)}m)';
-      });
+      if (mounted) {
+        setState(() {
+          _liveLocationText =
+              'اللوكيشن المباشر: ${freshPos.latitude.toStringAsFixed(6)}, ${freshPos.longitude.toStringAsFixed(6)} (±${freshPos.accuracy.toStringAsFixed(1)}m)';
+        });
+      }
       return freshPos;
     } catch (_) {
       final completer = Completer<Position?>();
       final sub = Geolocator.getPositionStream(
-        locationSettings: AndroidSettings(
+        locationSettings: const LocationSettings(
           accuracy: LocationAccuracy.bestForNavigation,
-          intervalDuration: const Duration(seconds: 1),
+          distanceFilter: 0,
         ),
       ).listen(
         (pos) {
@@ -575,7 +591,7 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
       );
       await sub.cancel();
 
-      if (streamedPos != null) {
+      if (streamedPos != null && mounted) {
         setState(() {
           _liveLocationText =
               'اللوكيشن المباشر: ${streamedPos.latitude.toStringAsFixed(6)}, ${streamedPos.longitude.toStringAsFixed(6)} (±${streamedPos.accuracy.toStringAsFixed(1)}m)';
@@ -611,7 +627,6 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
     required String dateStr,
     required String checkInStr,
     String? checkOutStr,
-    required bool eveningShift,
   }) {
     final inDt = _parseTimeOnDate(dateStr, checkInStr);
     if (inDt == null) {
@@ -623,7 +638,7 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
     final shiftEnd = DateTime(inDt.year, inDt.month, inDt.day, 17, 0);
 
     double lateHours = 0.0;
-    if (!eveningShift && inDt.isAfter(graceEnd)) {
+    if (inDt.isAfter(graceEnd)) {
       lateHours = inDt.difference(shiftStart).inMinutes / 60.0;
     }
 
@@ -637,30 +652,23 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
           ? outDtRaw.add(const Duration(days: 1))
           : outDtRaw;
 
-      if (!eveningShift && outDt.isBefore(shiftEnd)) {
+      if (outDt.isBefore(shiftEnd)) {
         earlyLeaveHours = shiftEnd.difference(outDt).inMinutes / 60.0;
       }
 
-      if (eveningShift) {
-        final totalHours = outDt.difference(inDt).inMinutes / 60.0;
-        sahratHours = totalHours;
-        if (totalHours > 8.0) {
-          overtimeHours = totalHours - 8.0;
-        }
-      } else {
-        if (outDt.isAfter(shiftEnd)) {
-          overtimeHours = outDt.difference(shiftEnd).inMinutes / 60.0;
-        }
-        DateTime cursor = inDt;
-        int sahratMins = 0;
-        while (cursor.isBefore(outDt)) {
-          if (cursor.hour >= 21 || cursor.hour < 6) {
-            sahratMins++;
-          }
-          cursor = cursor.add(const Duration(minutes: 1));
-        }
-        sahratHours = sahratMins / 60.0;
+      if (outDt.isAfter(shiftEnd)) {
+        overtimeHours = outDt.difference(shiftEnd).inMinutes / 60.0;
       }
+
+      DateTime cursor = inDt;
+      int sahratMins = 0;
+      while (cursor.isBefore(outDt)) {
+        if (cursor.hour >= 21 || cursor.hour < 6) {
+          sahratMins++;
+        }
+        cursor = cursor.add(const Duration(minutes: 1));
+      }
+      sahratHours = sahratMins / 60.0;
     }
 
     return {
@@ -686,6 +694,7 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
 
     final ok = await _verifyBiometric();
     if (!ok) {
+      if (!mounted) return;
       setState(() {
         _busy = false;
         _status = 'فشل التحقق من البصمة';
@@ -693,9 +702,11 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
       return;
     }
 
+    if (!mounted) return;
     setState(() => _status = 'جاري التقاط صورة الموظف...');
     final photoPath = await _captureEmployeePhoto('${member.code}_in');
     if (photoPath == null) {
+      if (!mounted) return;
       setState(() {
         _busy = false;
         _status = 'يجب التقاط صورة الموظف لإتمام التسجيل';
@@ -703,9 +714,11 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
       return;
     }
 
+    if (!mounted) return;
     setState(() => _status = 'جاري التقاط اللوكيشن المباشر (Live GPS)...');
     final pos = await _getLiveLocation();
     if (pos == null) {
+      if (!mounted) return;
       setState(() {
         _busy = false;
         _status = 'تعذر التقاط اللوكيشن المباشر — تأكد من تفعيل GPS';
@@ -719,7 +732,6 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
     final calc = _calculateHours(
       dateStr: dateStr,
       checkInStr: timeStr,
-      eveningShift: _eveningShift,
     );
 
     final log = AttendanceLog(
@@ -727,7 +739,6 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
       memberCode: member.code,
       date: dateStr,
       checkIn: timeStr,
-      eveningShift: _eveningShift,
       latIn: pos.latitude,
       lngIn: pos.longitude,
       photoInPath: photoPath,
@@ -737,6 +748,7 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
       sahratHours: calc['sahrat']!,
     );
 
+    if (!mounted) return;
     setState(() {
       _logs.insert(0, log);
       _busy = false;
@@ -762,6 +774,7 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
 
     final ok = await _verifyBiometric();
     if (!ok) {
+      if (!mounted) return;
       setState(() {
         _busy = false;
         _status = 'فشل التحقق من البصمة';
@@ -769,9 +782,11 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
       return;
     }
 
+    if (!mounted) return;
     setState(() => _status = 'جاري التقاط صورة الموظف...');
     final photoPath = await _captureEmployeePhoto('${member.code}_out');
     if (photoPath == null) {
+      if (!mounted) return;
       setState(() {
         _busy = false;
         _status = 'يجب التقاط صورة الموظف لإتمام الانصراف';
@@ -779,9 +794,11 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
       return;
     }
 
+    if (!mounted) return;
     setState(() => _status = 'جاري التقاط اللوكيشن المباشر (Live GPS)...');
     final pos = await _getLiveLocation();
     if (pos == null) {
+      if (!mounted) return;
       setState(() {
         _busy = false;
         _status = 'تعذر التقاط اللوكيشن المباشر — تأكد من تفعيل GPS';
@@ -796,7 +813,6 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
       dateStr: current.date,
       checkInStr: current.checkIn,
       checkOutStr: outTimeStr,
-      eveningShift: current.eveningShift,
     );
 
     final updated = AttendanceLog(
@@ -805,7 +821,6 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
       date: current.date,
       checkIn: current.checkIn,
       checkOut: outTimeStr,
-      eveningShift: current.eveningShift,
       latIn: current.latIn,
       lngIn: current.lngIn,
       latOut: pos.latitude,
@@ -818,6 +833,7 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
       sahratHours: calc['sahrat']!,
     );
 
+    if (!mounted) return;
     setState(() {
       _logs[targetIndex] = updated;
       _busy = false;
@@ -913,7 +929,7 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
         TextCellValue(r.memberName),
         TextCellValue(r.memberCode),
         TextCellValue(r.date),
-        TextCellValue(r.eveningShift ? 'وردية مسائية' : 'وردية صباحية (09:00-17:00)'),
+        const TextCellValue('وردية صباحية (09:00-17:00)'),
         TextCellValue(statusLabel),
         TextCellValue(r.checkIn),
         TextCellValue(r.checkOut ?? '-'),
@@ -1019,6 +1035,7 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
       savedPath = fallbackFile.path;
     }
 
+    if (!mounted) return;
     setState(() => _status = 'تم حفظ شيت الإكسيل للمسؤول: $savedPath');
 
     await Share.shareXFiles(
@@ -1030,6 +1047,10 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final validSelectedId = _team.any((m) => m.id == _selectedMemberId)
+        ? _selectedMemberId
+        : null;
+
     return Scaffold(
       backgroundColor: const Color(0xFFF3F6FB),
       appBar: AppBar(
@@ -1074,9 +1095,8 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
                 child: Column(
                   children: [
                     DropdownButtonFormField<String>(
-                      value: _team.any((m) => m.id == _selectedMemberId)
-                          ? _selectedMemberId
-                          : null,
+                      key: ValueKey(validSelectedId),
+                      initialValue: validSelectedId,
                       hint: const Text('اختر اسمك'),
                       decoration: const InputDecoration(
                         labelText: 'الموظف',
@@ -1093,15 +1113,29 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
                           .toList(),
                       onChanged: (v) => setState(() => _selectedMemberId = v),
                     ),
-                    const SizedBox(height: 6),
-                    SwitchListTile(
-                      contentPadding: EdgeInsets.zero,
-                      title: Text(_eveningShift ? 'وردية مسائية' : 'وردية صباحية'),
-                      subtitle: const Text('09:00 - 17:00 (سماح حتى 09:15)'),
-                      value: _eveningShift,
-                      onChanged: (v) => setState(() => _eveningShift = v),
+                    const SizedBox(height: 8),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: scheme.outlineVariant),
+                      ),
+                      child: const Row(
+                        children: [
+                          Icon(Icons.wb_sunny_outlined, size: 20),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'وردية صباحية (09:00 - 17:00، سماح حتى 09:15) + حساب سهرات تلقائي',
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                    const SizedBox(height: 6),
+                    const SizedBox(height: 10),
                     Row(
                       children: [
                         Expanded(
