@@ -53,50 +53,20 @@ jobs:
           EOF
           fi
 
-          python3 - <<'EOF'
-          import re
-          from pathlib import Path
-
-          for name in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
-              p = Path(name)
-              if p.exists():
-                  txt = p.read_text(encoding="utf-8")
-                  txt = re.sub(r"minSdk\s*=?\s*\d+", "minSdk = 21", txt)
-                  txt = re.sub(r"minSdkVersion\s+\d+", "minSdkVersion 21", txt)
-                  p.write_text(txt, encoding="utf-8")
-          EOF
-
-      - name: Fix Dart compile issues in lib/main.dart
-        run: |
-          python3 - <<'EOF'
-          from pathlib import Path
-          p = Path("lib/main.dart")
-          if p.exists():
-              text = p.read_text(encoding="utf-8")
-              if "import 'package:excel/excel.dart';" in text and "hide Border" not in text:
-                  text = text.replace(
-                      "import 'package:excel/excel.dart';",
-                      "import 'package:excel/excel.dart' hide Border;",
-                  )
-              lines = text.splitlines()
-              if len(lines) >= 932 and "const " in lines[931]:
-                  lines[931] = lines[931].replace("const ", "", 1)
-              p.write_text("\n".join(lines) + "\n", encoding="utf-8")
-          EOF
-
       - name: Install dependencies
         run: flutter pub get
 
       - name: Build release APK
         run: |
-          set -o pipefail
-          flutter build apk --release 2>&1 | tee build.log || {
-            echo "=== FIRST REAL ERRORS ==="
-            grep -n -C 1 -E "lib/.*\.dart:[0-9]+:[0-9]+: Error:|e: file://|Execution failed for task|A problem occurred configuring|Could not determine|SDK location not found|Namespace not specified" build.log | head -n 45 || true
-            echo "=== LAST 25 LINES BEFORE JAVA STACK ==="
-            grep -vE "^\s*(at |Caused by:|org\.gradle\.|java\.|com\.android\.|kotlin\.)" build.log | tail -n 25 || true
-            exit 1
-          }
+          flutter build apk --release > build.log 2>&1
+          EXIT_CODE=$?
+          if [ $EXIT_CODE -ne 0 ]; then
+            echo "=== ERRORS SUMMARY ==="
+            grep -i "error:" build.log | head -n 25
+            echo "=== TAIL OF LOG ==="
+            tail -n 30 build.log
+            exit $EXIT_CODE
+          fi
 
       - name: Upload APK artifact
         if: success()
