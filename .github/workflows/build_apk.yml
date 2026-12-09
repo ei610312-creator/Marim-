@@ -16,47 +16,54 @@ jobs:
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
-          channel: 'stable'
+          channel: stable
 
       - name: Create Android project files if missing
         run: |
-          if [ ! -d "android" ]; then
+          if [ ! -d android ]; then
             flutter create --platforms=android .
           fi
 
-      - name: Configure location permissions, biometrics, and minSdk
+      - name: Configure Android permissions, biometrics, and minSdk
         run: |
-          MANIFEST="android/app/src/main/AndroidManifest.xml"
-          if [ -f "$MANIFEST" ]; then
-            if ! grep -q "ACCESS_FINE_LOCATION" "$MANIFEST"; then
-              sed -i '/<manifest/a \    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>' "$MANIFEST"
-            fi
-            if ! grep -q "ACCESS_COARSE_LOCATION" "$MANIFEST"; then
-              sed -i '/<manifest/a \    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>' "$MANIFEST"
-            fi
-          fi
+          python3 - << 'PY'
+          import glob, os
 
-          MAIN_KT=$(find android/app/src/main/kotlin -name "MainActivity.kt" 2>/dev/null | head -n 1)
-          if [ -n "$MAIN_KT" ]; then
-            cat << 'EOF' > "$MAIN_KT"
-package com.example.attendance_app
+          manifest = "android/app/src/main/AndroidManifest.xml"
+          if os.path.exists(manifest):
+              with open(manifest, "r", encoding="utf-8") as f:
+                  content = f.read()
+              perms = [
+                  '<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>',
+                  '<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>',
+              ]
+              for p in perms:
+                  if p not in content and "<manifest" in content:
+                      idx = content.find(">", content.find("<manifest"))
+                      if idx != -1:
+                          content = content[:idx+1] + "\n    " + p + content[idx+1:]
+              with open(manifest, "w", encoding="utf-8") as f:
+                  f.write(content)
 
-import io.flutter.embedding.android.FlutterFragmentActivity
+          for kt_file in glob.glob("android/app/src/main/kotlin/**/MainActivity.kt", recursive=True):
+              pkg = "com.example.attendance_app"
+              with open(kt_file, "r", encoding="utf-8") as f:
+                  for line in f:
+                      if line.strip().startswith("package "):
+                          pkg = line.strip().replace("package ", "")
+                          break
+              with open(kt_file, "w", encoding="utf-8") as f:
+                  f.write(f"package {pkg}\n\nimport io.flutter.embedding.android.FlutterFragmentActivity\n\nclass MainActivity : FlutterFragmentActivity()\n")
 
-class MainActivity: FlutterFragmentActivity()
-EOF
-          fi
-
-          BUILD_GRADLE="android/app/build.gradle"
-          if [ -f "$BUILD_GRADLE" ]; then
-            sed -i 's/minSdkVersion .*/minSdkVersion 21/g' "$BUILD_GRADLE"
-            sed -i 's/minSdk = .*/minSdk = 21/g' "$BUILD_GRADLE"
-          fi
-
-          BUILD_GRADLE_KTS="android/app/build.gradle.kts"
-          if [ -f "$BUILD_GRADLE_KTS" ]; then
-            sed -i 's/minSdk = .*/minSdk = 21/g' "$BUILD_GRADLE_KTS"
-          fi
+          for g_file in ["android/app/build.gradle", "android/app/build.gradle.kts"]:
+              if os.path.exists(g_file):
+                  with open(g_file, "r", encoding="utf-8") as f:
+                      txt = f.read()
+                  txt = txt.replace("minSdk = flutter.minSdkVersion", "minSdk = 21")
+                  txt = txt.replace("minSdkVersion flutter.minSdkVersion", "minSdkVersion 21")
+                  with open(g_file, "w", encoding="utf-8") as f:
+                      f.write(txt)
+          PY
 
       - name: Install dependencies
         run: flutter pub get
