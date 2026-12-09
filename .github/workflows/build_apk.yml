@@ -53,6 +53,28 @@ jobs:
           EOF
           fi
 
+      - name: Fix Dart compile issues in lib/main.dart
+        run: |
+          python3 - <<'EOF'
+          from pathlib import Path
+          p = Path("lib/main.dart")
+          if p.exists():
+              lines = p.read_text(encoding="utf-8").splitlines()
+              # Fix line 932 (0-indexed 931) if it has non-const inside const
+              if len(lines) >= 932:
+                  idx = 931
+                  if "const " in lines[idx]:
+                      lines[idx] = lines[idx].replace("const ", "", 1)
+              text = "\n".join(lines)
+              # Hide Border from excel package to avoid collision with Flutter Border
+              if "import 'package:excel/excel.dart';" in text:
+                  text = text.replace(
+                      "import 'package:excel/excel.dart';",
+                      "import 'package:excel/excel.dart' hide Border;",
+                  )
+              p.write_text(text + "\n", encoding="utf-8")
+          EOF
+
       - name: Install dependencies
         run: flutter pub get
 
@@ -61,7 +83,7 @@ jobs:
           set -o pipefail
           flutter build apk --release 2>&1 | tee build.log || {
             echo "=== ACTUAL ERROR LINES ==="
-            grep -iE "error:|exception:|FAILURE:|What went wrong|undefined|not found|required" build.log | tail -n 35 || true
+            grep -iE "lib/.*\.dart:[0-9]+:[0-9]+: Error:|error:|exception:|FAILURE:|What went wrong" build.log | tail -n 30 || true
             exit 1
           }
 
